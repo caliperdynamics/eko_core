@@ -1,0 +1,13 @@
+[package]
+name = "eko_core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+
+[dependencies]
+anyhow = "1"
+chrono = "0.4"
+regex = "1"
+serde_json = "1"
+tempfile = "3"
+uuid = { version = "1", features = ["v7"] }
