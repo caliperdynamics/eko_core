@@ -245,6 +245,24 @@ impl Deleted {
     fn expired(&self) -> bool {
         self.remaining_days() == 0
     }
+    // This identifies a specific deletion, even after restoring and deleting
+    // the same entry again. Only UUID-named recovery files are listed.
+    pub fn recovery_id(&self) -> &str {
+        self.path.file_stem().unwrap().to_str().unwrap()
+    }
+    fn lock_current(&self) -> Result<File> {
+        let file = File::open(&self.path).context("Trash entry no longer available")?;
+        file.lock()?;
+        ensure!(
+            !self.expired() && serde_json::from_slice::<V>(&fs::read(&self.path)?)? == self.data,
+            "Trash entry changed or expired. Reopen Recently deleted."
+        );
+        Ok(file)
+    }
+    pub fn purge(&self) -> Result<()> {
+        let _guard = self.lock_current()?;
+        self.discard()
+    }
     pub fn discard(&self) -> Result<()> {
         remove(&self.path)
     }
@@ -330,10 +348,7 @@ impl Deleted {
     // Merge only this deletion's changes. Never replace a journal with a
     // snapshot of the whole day, which would undo subsequent writing.
     pub fn restore(&self, day: &Day, path: &Path) -> Result<Day> {
-        ensure!(
-            !self.expired() && self.path.try_exists()?,
-            "Trash item expired or already restored"
-        );
+        let _guard = self.lock_current()?;
         let v = &self.data;
         ensure!(
             self.day() == day.date && v["createdAt"] == day.header["createdAt"],
@@ -346,13 +361,20 @@ impl Deleted {
         {
             entry["parentId"] = restored.clone();
         }
+        if !entry["parentId"].is_null() && !day.positions.contains_key(strval(&entry["parentId"])) {
+            let pending = Self::list_in(self.path.parent().context("Missing recovery folder")?)?;
+            ensure!(
+                !pending.iter().any(|item| item.day() == self.day()
+                    && item.data["createdAt"] == v["createdAt"]
+                    && item.data["entry"]["id"] == entry["parentId"]),
+                "Restore the parent entry first"
+            );
+            // A purged or expired parent must not make the child unrecoverable.
+            entry["parentId"] = V::Null;
+        }
         let key = strval(&entry["id"]);
         ensure!(!day.positions.contains_key(key), "Entry already exists");
         let parent = &entry["parentId"];
-        ensure!(
-            parent.is_null() || day.positions.contains_key(strval(parent)),
-            "Restore the parent entry first"
-        );
         let children = v["children"].as_array().context("Invalid children")?;
         let cursors = v["cursors"].as_array().context("Invalid cursors")?;
         let mut pos = v["position"].as_u64().context("Missing entry position")? as usize;

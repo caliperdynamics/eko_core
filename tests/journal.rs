@@ -66,3 +66,59 @@ fn bad_paths_and_malformed_records_are_never_written() -> Result<()> {
     assert_eq!(std::fs::read(file)?, b"{broken");
     Ok(())
 }
+
+#[test]
+fn skip_only_leading_blank_lines_on_save() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let dir = root.path();
+    let date = today();
+    let apply = |op| coordinated_update(dir, &date, op, None, &dir.join("private"));
+    assert!(apply(Op::Append("\n \t\r\n")).is_err());
+    assert!(!dir.join(format!("{date}.jsonl")).exists());
+    let input = "\n \r\n\t\u{2028}  Hello\n\n  world";
+    let saved = apply(Op::Commit(input, "entry1"))?;
+    assert_eq!(saved.entries[0]["text"], "  Hello\n\n  world");
+    assert_eq!(apply(Op::Commit(input, "entry1"))?.raw, saved.raw);
+    let edit = apply(Op::Edit("entry1", &saved.entries[0], "\r\n\tNext"))?;
+    assert_eq!(edit.entries[0]["text"], "\tNext");
+    assert_eq!(
+        edit.entries[0]["history"][0]["text"],
+        saved.entries[0]["text"]
+    );
+    assert_eq!(
+        apply(Op::Append("  No newline"))?.entries[1]["text"],
+        "  No newline"
+    );
+    Ok(())
+}
+
+#[test]
+fn permanent_deletion_targets_one_recovery_record() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path();
+    let private = dir.join("private");
+    let d = today();
+    let apply = |op| coordinated_update(dir, &d, op, None, &private);
+    let parent = apply(Op::Commit("parent", "parent"))?.entries.remove(0);
+    let child = apply(Op::Commit("child", "child"))?.entries.remove(1);
+    apply(Op::Delete("child", &child))?;
+    let empty = apply(Op::Delete("parent", &parent))?;
+    let mut items = Deleted::list_in(&private)?;
+    let parent = items.remove(
+        items
+            .iter()
+            .position(|i| i.data["entry"]["id"] == "parent")
+            .unwrap(),
+    );
+    let child = &items[0];
+    assert!(apply(Op::Restore(child)).is_err());
+    parent.purge()?;
+    assert!(parent.purge().is_err());
+    assert!(apply(Op::Restore(&parent)).is_err());
+    assert_eq!(Day::load(dir, &d)?.raw, empty.raw);
+    assert_eq!(Deleted::list_in(&private)?.len(), 1);
+    let restored = apply(Op::Restore(child))?;
+    assert_eq!(restored.entries[0]["text"], "child");
+    assert!(Deleted::list_in(&private)?.is_empty());
+    Ok(())
+}

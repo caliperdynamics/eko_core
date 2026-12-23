@@ -249,6 +249,23 @@ impl Day {
             .map_or("", String::as_str)
     }
 }
+/// Strip complete blank lines without touching the first line's indentation.
+pub fn without_leading_blank_lines(text: &str) -> &str {
+    let mut start = 0;
+    for (i, c) in text.char_indices() {
+        if !c.is_whitespace() {
+            break;
+        }
+        if matches!(
+            c,
+            '\n' | '\r' | '\u{000b}' | '\u{000c}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+        ) {
+            start = i + c.len_utf8();
+        }
+    }
+    &text[start..]
+}
+
 pub enum Op<'a> {
     Open,
     Append(&'a str),
@@ -288,6 +305,11 @@ fn apply(
     continuation: Option<V>,
     recovery: Option<&Path>,
 ) -> Result<Day> {
+    let mut op = op;
+    if let Op::Append(text) | Op::Commit(text, _) | Op::Edit(_, _, text) = &mut op {
+        *text = without_leading_blank_lines(text);
+        ensure!(!text.trim().is_empty(), "Empty entry");
+    }
     let _writer = lock(&dir.join(format!(".{d}.lock")), false)?;
     ensure!(
         d == today() || matches!(op, Op::Edit(..) | Op::Restore(_)),
