@@ -103,6 +103,9 @@ pub fn migrate(from: Option<&Path>, to: &Path) -> Result<usize> {
         configured()?.as_deref() == from,
         "Journal directory changed. Reopen Eko."
     );
+    migrate_locked(&cfg, from, to)
+}
+pub(crate) fn migrate_locked(cfg: &Path, from: Option<&Path>, to: &Path) -> Result<usize> {
     fs::create_dir_all(to)?;
     let mut staged = vec![];
     if let Some(src) = from
@@ -136,7 +139,7 @@ pub fn migrate(from: Option<&Path>, to: &Path) -> Result<usize> {
     }
     sync_dir(to)?;
     replace(
-        &cfg,
+        cfg,
         format!("{}\n", json!({"version":1,"journalDir":to})).as_bytes(),
         None,
     )?;
